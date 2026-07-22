@@ -20,6 +20,14 @@ jobs:
           sed -i 's/changeme_root_pw/ci_root_pw_123/' .env
           sed -i 's/changeme_wp_pw/ci_wp_pw_123/' .env
 
+      - name: Generate self-signed cert for CI
+        run: |
+          mkdir -p nginx/certs
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+            -keyout nginx/certs/selfsigned.key \
+            -out nginx/certs/selfsigned.crt \
+            -subj "/C=EG/ST=Cairo/L=Cairo/O=CI/CN=localhost"
+
       - name: Validate docker-compose.yml
         run: docker compose config
 
@@ -31,17 +39,26 @@ jobs:
           echo "Waiting for MySQL healthcheck..."
           timeout 90s bash -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" wpms_mysql)" == "healthy" ]; do sleep 3; done'
 
-      - name: Wait for WordPress to respond
+      - name: Wait for Nginx to respond
         run: |
-          echo "Waiting for WordPress to respond..."
-          timeout 60s bash -c 'until curl -sf -o /dev/null http://localhost:8081; do sleep 3; done'
+          echo "Waiting for Nginx/WordPress to respond..."
+          timeout 60s bash -c 'until curl -sfk -o /dev/null https://localhost:8444; do sleep 3; done'
 
-      - name: Verify WordPress HTTP response
+      - name: Verify HTTPS response
         run: |
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8081)
-          echo "HTTP status: $STATUS"
+          STATUS=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost:8444)
+          echo "HTTPS status: $STATUS"
           if [ "$STATUS" != "200" ] && [ "$STATUS" != "302" ]; then
             echo "Unexpected status code"
+            exit 1
+          fi
+
+      - name: Verify HTTP redirects to HTTPS
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8082)
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" != "301" ]; then
+            echo "Expected redirect to HTTPS"
             exit 1
           fi
 
@@ -50,6 +67,7 @@ jobs:
         run: |
           docker compose logs db
           docker compose logs wordpress
+          docker compose logs nginx
 
       - name: Tear down
         if: always()
