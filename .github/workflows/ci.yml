@@ -1,0 +1,56 @@
+name: CI - Validate Docker Stack
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-stack:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create .env from example
+        run: |
+          cp .env.example .env
+          sed -i 's/changeme_root_pw/ci_root_pw_123/' .env
+          sed -i 's/changeme_wp_pw/ci_wp_pw_123/' .env
+
+      - name: Validate docker-compose.yml
+        run: docker compose config
+
+      - name: Start the stack
+        run: docker compose up -d
+
+      - name: Wait for MySQL to be healthy
+        run: |
+          echo "Waiting for MySQL healthcheck..."
+          timeout 90s bash -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" wpms_mysql)" == "healthy" ]; do sleep 3; done'
+
+      - name: Wait for WordPress to respond
+        run: |
+          echo "Waiting for WordPress to respond..."
+          timeout 60s bash -c 'until curl -sf -o /dev/null http://localhost:8081; do sleep 3; done'
+
+      - name: Verify WordPress HTTP response
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8081)
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" != "200" ] && [ "$STATUS" != "302" ]; then
+            echo "Unexpected status code"
+            exit 1
+          fi
+
+      - name: Show container logs on failure
+        if: failure()
+        run: |
+          docker compose logs db
+          docker compose logs wordpress
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
